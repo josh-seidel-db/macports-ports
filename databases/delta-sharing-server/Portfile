@@ -1,0 +1,122 @@
+# -*- coding: utf-8; mode: tcl; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- vim:fenc=utf-8:ft=tcl:et:sw=4:ts=4:sts=4
+
+PortSystem          1.0
+PortGroup           github 1.0
+PortGroup           java 1.0
+
+github.setup        delta-io delta-sharing 1.5.0 v
+github.tarball_from archive
+name                delta-sharing-server
+
+categories          databases java
+maintainers         nomaintainer
+license             Apache-2
+supported_archs     noarch
+platforms           {darwin any}
+
+description         Reference server for the Delta Sharing protocol
+long_description    Delta Sharing is an open protocol for exchanging Delta Lake \
+                    tables. This port builds the reference Delta Sharing \
+                    Server, which shares tables in Amazon S3, Azure Storage, \
+                    or Google Cloud Storage over the Delta Sharing REST \
+                    protocol.
+
+homepage            https://delta.io/sharing
+
+checksums           rmd160  5e5a3076e4cf4d55ff39ddb7c32b434a134f606c \
+                    sha256  c72e200762c2745172d917f52305606e26d6c32ef461abaac954c07275d9cd6e \
+                    size    1430591
+
+java.version        17
+
+depends_build-append \
+                    port:sbt
+
+use_configure       no
+
+set serverdir       ${prefix}/share/${name}
+set confdir         ${prefix}/etc/${name}
+set conffile        ${confdir}/${name}.yaml
+set envfile         ${confdir}/${name}.env
+set logdir          ${prefix}/var/log/${name}
+set svcuser         deltasharing
+
+add_users           ${svcuser} group=${svcuser} realname=Delta\ Sharing\ Server \
+                    shell=/usr/bin/false
+
+proc sbt {tasks} {
+    global java.home prefix worksrcpath
+    system -W ${worksrcpath} "JAVA_HOME=${java.home} ${prefix}/bin/sbt \
+        -batch \
+        --java-home ${java.home} \
+        -Duser.home=${worksrcpath} \
+        -Dsbt.boot.directory=${worksrcpath}/.sbt/boot \
+        -Dsbt.global.base=${worksrcpath}/.sbt \
+        -Dsbt.ivy.home=${worksrcpath}/.ivy2 \
+        ${tasks}"
+}
+
+build {
+    sbt server/universal:packageBin
+}
+
+test.run            yes
+test {
+    sbt server/test
+}
+
+destroot {
+    set zip [glob ${worksrcpath}/server/target/universal/${name}-*.zip]
+    set stage ${workpath}/stage
+    xinstall -d ${stage}
+    system -W ${stage} "unzip -q ${zip}"
+    set pkg [glob ${stage}/${name}-*]
+
+    xinstall -d ${destroot}${serverdir} ${destroot}${confdir} ${destroot}${prefix}/bin
+    file copy ${pkg}/bin ${pkg}/lib ${destroot}${serverdir}
+    file delete ${destroot}${serverdir}/bin/${name}.bat
+    xinstall -m 0644 ${pkg}/conf/${name}.yaml.template ${destroot}${conffile}.sample
+    ln -s ${confdir} ${destroot}${serverdir}/conf
+
+    set fp [open ${destroot}${prefix}/bin/${name} w 0755]
+    puts ${fp} "#!/bin/sh"
+    puts ${fp} "if \[ -r ${envfile} \]; then set -a; . ${envfile}; set +a; fi"
+    puts ${fp} "export JAVA_HOME=${java.home}"
+    puts ${fp} "exec ${serverdir}/bin/${name} \"\$@\""
+    close ${fp}
+
+    set docdir ${prefix}/share/doc/${name}
+    xinstall -d ${destroot}${docdir}
+    xinstall -m 0644 -W ${worksrcpath} LICENSE.txt README.md ${destroot}${docdir}
+
+    xinstall -d -m 0750 -o ${svcuser} -g ${svcuser} ${destroot}${logdir}
+    destroot.keepdirs-append ${destroot}${logdir}
+}
+
+post-activate {
+    if {![file exists ${conffile}]} {
+        file copy ${conffile}.sample ${conffile}
+    }
+}
+
+startupitem.create      yes
+startupitem.user        ${svcuser}
+startupitem.group       ${svcuser}
+startupitem.executable  ${prefix}/bin/${name} -- --config ${conffile}
+startupitem.logfile     ${logdir}/${name}.log
+
+notes "
+List the tables to share in
+${conffile}.
+Its sample listens on port 8080, the same as unitycatalog, so change the
+port if you run both. Then start the server:
+
+    ${name} -- --config ${conffile}
+
+Credentials for Amazon S3 or Google Cloud Storage go in
+${envfile}
+as environment variables, such as AWS_ACCESS_KEY_ID. Hadoop settings,
+such as an Azure Storage key, go in ${confdir}/core-site.xml.
+Make both readable only by root and the ${svcuser} group (mode 0640).
+The server listens on all network interfaces.
+"
